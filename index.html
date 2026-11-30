@@ -11,11 +11,16 @@
 <meta property="og:type" content="website">
 <meta name="theme-color" content="#FFFFFF" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#080808" media="(prefers-color-scheme: dark)">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdn.jsdelivr.net https://krisvas333.github.io https://cloud.umami.is 'unsafe-eval' 'wasm-unsafe-eval'; connect-src 'self' https://cdn.jsdelivr.net https://storage.googleapis.com https://cloud.umami.is https://api-gateway.umami.dev blob: data:; img-src 'self' data: blob: https://upload.wikimedia.org; media-src 'self' blob: data:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; worker-src 'self' blob:; form-action 'none'; base-uri 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdn.jsdelivr.net https://krisvas333.github.io https://cloud.umami.is 'unsafe-eval' 'wasm-unsafe-eval'; connect-src 'self' https://cdn.jsdelivr.net https://storage.googleapis.com https://cloud.umami.is https://api-gateway.umami.dev blob: data:; img-src 'self' data: blob: https://upload.wikimedia.org; media-src 'self' blob: data:; style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; font-src https://cdn.jsdelivr.net; worker-src 'self' blob:; form-action 'none'; base-uri 'self'">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cg stroke='%23D90429' stroke-width='2'%3E%3Cline x1='16' y1='16' x2='5' y2='7'/%3E%3Cline x1='16' y1='16' x2='27' y2='9'/%3E%3Cline x1='16' y1='16' x2='9' y2='27'/%3E%3C/g%3E%3Ccircle cx='16' cy='16' r='7' fill='%23D90429'/%3E%3Ccircle cx='5' cy='7' r='3' fill='%23D90429'/%3E%3Ccircle cx='27' cy='9' r='3' fill='%23D90429'/%3E%3Ccircle cx='9' cy='27' r='3' fill='%23D90429'/%3E%3C/svg%3E">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&family=JetBrains+Mono:wght@500;700;800&display=swap">
+<!-- Fonts from jsDelivr (@fontsource, pinned), never from Google Fonts. -->
+<link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/inter@5.2.8/400.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/inter@5.2.8/600.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/inter@5.2.8/700.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/jetbrains-mono@5.2.8/500.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/jetbrains-mono@5.2.8/700.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/jetbrains-mono@5.2.8/800.css">
 <link rel="stylesheet" href="style.css">
 <!-- rule 16: anonymous counts only (opens, button taps). Kids mode: no cookies, no recordings, no Clarity: people of any age may stand in front of the camera. Camera images never leave the device. -->
 <script src="https://krisvas333.github.io/neuron-ar/kv/kv-track.js" data-mode="kids" defer></script>
@@ -25,6 +30,7 @@
 
 <header class="top">
   <div class="brand"><span class="dot" aria-hidden="true"></span><b>NEURON</b><span class="brand-sub" data-i="top.brand">TECH DEMO</span></div>
+  <span class="mode-badge class-only" data-i="mode.badge"></span>
   <div class="tools">
     <button id="muteBtn" class="btn sm icon" type="button" aria-pressed="false" data-i-aria="top.mute">🔊</button>
     <div class="lang" role="group" data-i-aria="top.lang">
@@ -41,6 +47,7 @@
     <p class="verdict" data-i="start.verdict"></p>
     <button id="camBtn" class="btn red xl" type="button" data-i="start.cam">📷 Įjungti kamerą</button>
     <p id="startMsg" class="msg" role="status" aria-live="polite" hidden></p>
+    <p class="adult-mark events-only" data-i="start.adult"></p>
     <div class="privacy">
       <p class="privacy-main" data-i="start.privacy"></p>
       <p class="muted" data-i="start.privacyMore"></p>
@@ -52,6 +59,7 @@
     <ul class="features" data-i-aria="aria.features">
       <li data-i="start.f1"></li><li data-i="start.f2"></li><li data-i="start.f3"></li>
       <li data-i="start.f4"></li><li data-i="start.f5"></li><li data-i="start.f6"></li>
+      <li class="events-only" data-i="start.f7"></li><li data-i="start.f8" data-i-class="noise.feature"></li>
     </ul>
   </section>
 
@@ -66,6 +74,12 @@
           <span class="chip" id="chipGesture">👍 ?</span>
           <span class="chip small" id="chipFps">0 fps</span>
         </div>
+        <div class="chips bottom events-only" id="faceChips" aria-live="off">
+          <span class="chip age" id="chipAge" hidden>🎂 ~?</span>
+          <span class="chip" id="chipSex" hidden></span>
+          <span class="chip" id="chipExpr" hidden></span>
+          <span id="chipFeats"></span>
+        </div>
         <div class="bigfingers" id="bigFingers" aria-hidden="true">✋ 0</div>
         <div class="countdown" id="countdown" hidden></div>
       </div>
@@ -78,34 +92,72 @@
         <button type="button" class="act hot" data-act="guess"><span class="ico" aria-hidden="true">🎲</span><span data-i="btn.guess"></span></button>
         <button type="button" class="act hot" data-act="paint"><span class="ico" aria-hidden="true">🎨</span><span data-i="btn.paint"></span></button>
         <button type="button" class="act" data-act="fingers"><span class="ico" aria-hidden="true">✋</span><span data-i="btn.fingers"></span></button>
+        <button type="button" class="act events-only" data-act="face"><span class="ico" aria-hidden="true">🙂</span><span data-i="btn.face"></span></button>
+        <button type="button" class="act" data-act="tone" id="toneBtn"><span class="ico" aria-hidden="true" data-ico-class="🔊">🎙️</span><span data-i="btn.tone" data-i-class="btn.noise"></span></button>
+        <button type="button" class="act" data-act="places"><span class="ico" aria-hidden="true">🌍</span><span data-i="btn.places"></span></button>
+        <button type="button" class="act" data-act="passport"><span class="ico" aria-hidden="true">🧳</span><span data-i="btn.passport"></span></button>
         <button type="button" class="act" data-act="learn"><span class="ico" aria-hidden="true">🧠</span><span data-i="btn.learn"></span></button>
-        <button type="button" class="act" data-act="people"><span class="ico" aria-hidden="true">👥</span><span data-i="btn.people"></span></button>
+        <button type="button" class="act events-only" data-act="people"><span class="ico" aria-hidden="true">👥</span><span data-i="btn.people"></span></button>
         <button type="button" class="act" data-act="mic" id="micBtn" hidden><span class="ico" aria-hidden="true">🎤</span><span id="micLabel" data-i="btn.mic"></span></button>
       </nav>
 
       <div class="say" id="say" role="status" aria-live="polite" hidden>
         <span class="say-label" data-i="live.sayLabel"></span>
         <p id="sayText"></p>
+        <p id="sayExtra" class="say-extra" hidden></p>
+        <p class="voice-note" hidden></p>
       </div>
+
+      <section class="panel events-only" id="facePanel" hidden aria-labelledby="faceTitle">
+        <div class="panel-head">
+          <h3 id="faceTitle" data-i="live.face"></h3>
+          <button type="button" class="btn sm" data-panel-close="facePanel" data-i="btn.close"></button>
+        </div>
+        <p class="panel-big" id="facePoints"></p>
+        <ul class="feat-list" id="featList"></ul>
+        <p class="notice" data-i="notice.ai"></p>
+      </section>
+
+      <section class="panel" id="tonePanel" hidden aria-labelledby="toneTitle">
+        <div class="panel-head">
+          <h3 id="toneTitle"><span aria-hidden="true" data-ico-class="🔊 ">🎙️ </span><span data-i="btn.tone" data-i-class="btn.noise"></span></h3>
+          <button type="button" class="btn sm" id="toneStop" data-i="tone.stop"></button>
+        </div>
+        <p class="muted" data-i="tone.sub" data-i-class="noise.sub"></p>
+        <div class="meter" aria-hidden="true"><i id="toneBar"></i></div>
+        <p class="noise-word class-only" id="noiseWord" aria-live="off"></p>
+        <dl class="tone-vals events-only">
+          <div><dt data-i="tone.energy"></dt><dd id="toneEnergy">?</dd></div>
+          <div><dt data-i="tone.pitch"></dt><dd id="tonePitch">?</dd></div>
+          <div><dt data-i="tone.var"></dt><dd id="toneVar">?</dd></div>
+          <div><dt>dB</dt><dd id="toneDb">?</dd></div>
+        </dl>
+        <p class="tone-speak events-only" id="toneSpeak"></p>
+        <canvas class="spark events-only" id="toneSpark" width="600" height="80" aria-hidden="true"></canvas>
+        <p class="notice events-only" data-i="notice.ai"></p>
+        <p class="msg" id="toneMsg" role="status" hidden></p>
+      </section>
 
       <div class="layers">
         <button type="button" class="btn sm toggle" data-layer="skeleton" aria-pressed="true" data-i="live.skeleton"></button>
         <button type="button" class="btn sm toggle" data-layer="objects" aria-pressed="true" data-i="live.objects"></button>
         <button type="button" class="btn sm toggle" data-layer="hands" aria-pressed="true" data-i="live.hands"></button>
+        <button type="button" class="btn sm toggle events-only" data-layer="face" aria-pressed="true" data-i="live.face"></button>
+        <button type="button" class="btn sm events-only" id="faceConsentBtn" aria-pressed="false">🙂</button>
         <button type="button" class="btn sm" id="switchCam" data-i-aria="live.switchAria"><span data-i="live.switch"></span></button>
       </div>
 
       <div class="models">
         <span class="models-h" data-i="live.models"></span>
         <ul id="modelList">
-          <li data-model="pose"></li><li data-model="gesture"></li><li data-model="objects"></li><li data-model="age"></li><li data-model="art"></li>
+          <li data-model="pose"></li><li data-model="gesture"></li><li data-model="face" class="events-only"></li><li data-model="objects"></li><li data-model="age" class="events-only"></li><li data-model="art"></li>
         </ul>
         <p class="muted small-note" data-i="live.firstLoad"></p>
       </div>
     </div>
   </section>
 
-  <section id="people" class="wrap sec">
+  <section id="people" class="wrap sec events-only">
     <h2 data-i="people.h"></h2>
     <div class="cards">
       <article class="card">
@@ -126,7 +178,7 @@
     </div>
   </section>
 
-  <section id="events" class="wrap sec">
+  <section id="events" class="wrap sec events-only">
     <h2 data-i="events.h"></h2>
     <ul class="events">
       <li data-i="events.1"></li><li data-i="events.2"></li><li data-i="events.3"></li>
@@ -139,12 +191,19 @@
 
 <footer class="wrap foot">
   <p class="disclaimer" data-i="foot.disclaimer"></p>
+  <p class="notice events-only" data-i="notice.ai"></p>
+  <p class="notice class-only" data-i="mode.footer"></p>
+  <nav class="modes" data-i-aria="modes.label">
+    <a href="./?mode=eu" data-mode="eu" data-i="modes.eu"></a><span aria-hidden="true">·</span>
+    <a href="./?mode=us" data-mode="us" data-i="modes.us"></a><span aria-hidden="true">·</span>
+    <a href="./?mode=class" data-mode="class" data-i="modes.class"></a>
+  </nav>
   <p><span data-i="foot.feedback"></span> <a href="https://krisvas.lt" rel="noopener">krisvas.lt</a></p>
   <p data-i="foot.privacy"></p>
   <p data-i="foot.art"></p>
   <ul class="credits" id="artCredits"></ul>
   <p><span data-i="foot.libs"></span>
-    <a href="https://ai.google.dev/edge/mediapipe/solutions/vision" rel="noopener">MediaPipe Tasks Vision 0.10.35</a> (Apache-2.0) ·
+    <a href="https://ai.google.dev/edge/mediapipe/solutions/guide" rel="noopener">MediaPipe Tasks Vision 0.10.35</a> (Apache-2.0) ·
     <a href="https://github.com/vladmandic/face-api" rel="noopener">@vladmandic/face-api 1.7.15</a> (MIT) ·
     <a href="https://github.com/magenta/magenta-js/tree/master/image" rel="noopener">@magenta/image 0.2.1</a> (Apache-2.0) ·
     <a href="https://www.tensorflow.org/js" rel="noopener">TensorFlow.js</a> (Apache-2.0) ·
@@ -153,6 +212,42 @@
 </footer>
 
 <!-- Guess card -->
+<div class="sheet" id="consentSheet" role="dialog" aria-modal="true" aria-labelledby="consentTitle" hidden>
+  <div class="sheet-box">
+    <div class="sheet-head"><h2 id="consentTitle" data-i="consent.title"></h2></div>
+    <p class="consent-text" id="consentText" data-i="consent.euText" data-i-us="consent.usText"></p>
+    <p class="muted" data-i="consent.later"></p>
+    <div class="consent-btns">
+      <button type="button" class="btn red xl" id="consentYes" data-i="consent.euYes" data-i-us="consent.usYes"></button>
+      <button type="button" class="btn xl" id="consentNo" data-i="consent.euNo" data-i-us="consent.usNo"></button>
+    </div>
+  </div>
+</div>
+
+<div class="sheet" id="placesSheet" role="dialog" aria-modal="true" aria-labelledby="placesTitle" hidden>
+  <div class="sheet-box">
+    <div class="sheet-head">
+      <h2 id="placesTitle" data-i="places.title"></h2>
+      <button type="button" class="btn sm" data-close data-i="btn.close"></button>
+    </div>
+    <p class="muted" data-i="places.lead"></p>
+    <div class="hello" id="placesHello" aria-live="polite" hidden></div>
+    <div class="quick-flags" id="quickFlags"></div>
+    <div class="places-search">
+      <input type="search" id="placesSearch" autocomplete="off" data-i-ph="places.search" data-i-aria="places.search">
+      <button type="button" class="btn sm" id="placesMic" hidden></button>
+    </div>
+    <div class="quick-flags" id="placesResults"></div>
+    <p class="msg" id="placesMsg" role="status" hidden></p>
+    <svg class="world" id="worldMap" viewBox="0 10 360 140" role="img" aria-labelledby="mapTitle"><title id="mapTitle" data-i="places.map"></title></svg>
+    <div class="map-row">
+      <p class="map-count" id="mapCount"></p>
+      <button type="button" class="btn sm" id="placesClear" data-i="places.clear"></button>
+    </div>
+    <p class="sheet-foot" data-i="places.foot"></p>
+  </div>
+</div>
+
 <div class="sheet" id="guessSheet" role="dialog" aria-modal="true" aria-labelledby="guessTitle" hidden>
   <div class="sheet-box">
     <div class="sheet-head">
@@ -160,7 +255,8 @@
       <button type="button" class="btn sm" data-close data-i="btn.close"></button>
     </div>
     <div id="guessBody"></div>
-    <p class="sheet-foot" data-i="guess.footer"></p>
+    <p class="voice-note" hidden></p>
+    <p class="sheet-foot" data-i="guess.footer" data-i-class="guess.footerClass"></p>
     <div class="row">
       <button type="button" class="btn red" id="guessAgain" data-i="guess.again"></button>
     </div>
@@ -208,7 +304,7 @@
     <div class="row">
       <button type="button" class="btn" id="forgetBtn" data-i="learn.forget"></button>
     </div>
-    <p class="muted small-note" data-i="learn.note"></p>
+    <p class="muted small-note" data-i="learn.note" data-i-class="learn.noteClass"></p>
   </div>
 </div>
 

@@ -1,10 +1,13 @@
 // Voice: fixed lines are recorded MP3s (audio/{lt|en}/{id}.mp3), played through ONE shared
-// Audio element. Dynamic lines use the device's own speechSynthesis voice, and only when it
-// has a voice for the current language (never Lithuanian text read by an English voice).
+// Audio element. Dynamic lines use the device's own speechSynthesis voice, and only a LOCAL one
+// (localService === true): cloud voices such as Chrome's "Google ..." voices would send the text
+// to a server. No local voice for the language = the text stays on screen with a small note
+// (never Lithuanian text read by an English voice).
 
 export const CLIP_IDS = ['intro', 'cam_on', 'hands', 'guess_start', 'guess_done', 'nobody',
   'art_start_michelangelo', 'art_start_monet', 'art_start_van_gogh', 'art_start_ciurlionis',
-  'art_start_klimt', 'art_done', 'learn', 'privacy', 'events', 'p_kris', 'p_dziugas', 'p_aurimas'];
+  'art_start_klimt', 'art_done', 'learn', 'privacy', 'events', 'p_kris', 'p_dziugas', 'p_aurimas',
+  'face', 'voice_tone'];
 
 const audio = new Audio();
 audio.preload = 'auto';
@@ -53,10 +56,15 @@ export function unlockAudio() {
     if (p && p.catch) p.catch(() => {});
   } catch (e) { /* ignore */ }
   try {
+    // iOS needs one utterance inside the first tap. Only with a local voice, never a cloud one.
     if ('speechSynthesis' in window) {
-      const u = new SpeechSynthesisUtterance(' ');
-      u.volume = 0;
-      speechSynthesis.speak(u);
+      if (!voices.length) loadVoices();
+      const v = voices.find(x => x.localService === true);
+      if (v) {
+        const u = new SpeechSynthesisUtterance(' ');
+        u.voice = v; u.volume = 0;
+        speechSynthesis.speak(u);
+      }
     }
   } catch (e) { /* ignore */ }
 }
@@ -99,23 +107,32 @@ export function playClip(id) {
   });
 }
 
-export function hasVoiceFor(l = lang) {
-  if (!('speechSynthesis' in window)) return false;
+// Local (on-device) voices for a language, e.g. 'lt' or 'ja-JP'. Cloud voices never count.
+export function localVoices(l = lang) {
+  if (!('speechSynthesis' in window)) return [];
   if (!voices.length) loadVoices();
-  return voices.some(v => (v.lang || '').toLowerCase().replace('_', '-').startsWith(l));
+  const want = String(l).toLowerCase().replace('_', '-');
+  const base = want.split('-')[0];
+  const list = voices.filter(v => v.localService === true && (v.lang || '').toLowerCase().replace('_', '-').startsWith(base));
+  return list.filter(v => (v.lang || '').toLowerCase().replace('_', '-') === want).concat(list.filter(v => (v.lang || '').toLowerCase().replace('_', '-') !== want));
 }
+export function hasVoiceFor(l = lang) { return localVoices(l).length > 0; }
 
-// Speaks dynamic text with a matching-language device voice. Silent (resolves false) when
-// the device has no voice for this language.
+// Called when a line could not be spoken because this device has no local voice for it.
+let noVoice = null;
+export function onNoVoice(cb) { noVoice = cb; }
+
+// Speaks dynamic text with a LOCAL matching-language device voice. Silent (resolves false) when
+// the device has none; then onNoVoice() tells the page to show its "text only" note.
 export function speak(text, l = lang) {
-  if (muted || !text || !hasVoiceFor(l)) return Promise.resolve(false);
+  if (muted || !text) return Promise.resolve(false);
+  if (!hasVoiceFor(l)) { if (noVoice) noVoice(l); return Promise.resolve(false); }
   try { speechSynthesis.cancel(); } catch (e) { /* ignore */ }
   return new Promise(resolve => {
-    const list = voices.filter(v => (v.lang || '').toLowerCase().replace('_', '-').startsWith(l));
-    const local = list.find(v => v.localService) || list[0];
+    const local = localVoices(l)[0];
     const u = new SpeechSynthesisUtterance(text);
-    u.lang = l === 'lt' ? 'lt-LT' : 'en-US';
-    if (local) u.voice = local;
+    u.lang = l === 'lt' ? 'lt-LT' : l === 'en' ? 'en-US' : l;
+    u.voice = local;
     u.rate = 1.0;
     let done = false;
     const finish = ok => { if (!done) { done = true; clearTimeout(timer); resolve(ok); } };

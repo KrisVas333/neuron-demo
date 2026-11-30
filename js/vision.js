@@ -1,13 +1,18 @@
-// Live vision: MediaPipe Tasks Vision (pose · gestures · objects), all in the browser.
+// Live vision: MediaPipe Tasks Vision (pose · gestures · face mesh · objects), all in the browser.
 // Model files come from Google's public model bucket; the WASM runtime from jsDelivr.
+
+import { CLASS } from './mode.js';
 
 export const MP_VERSION = '0.10.35';
 const MP_BASE = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MP_VERSION}`;
 const MODEL_URLS = {
   pose: 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task',
   gesture: 'https://storage.googleapis.com/mediapipe-models/gesture_recognizer/gesture_recognizer/float16/1/gesture_recognizer.task',
-  objects: 'https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/float16/1/efficientdet_lite0.tflite'
+  objects: 'https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/float16/1/efficientdet_lite0.tflite',
+  face: 'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task'
 };
+// Face mesh line sets, taken from the loaded FaceLandmarker class (arrays of {start, end}).
+let FACE_SETS = null;
 
 // 33 pose landmarks: which pairs to connect.
 const POSE_LINES = [
@@ -30,18 +35,22 @@ export const state = {
   fingersTotal: 0,
   gesture: null,       // MediaPipe category name of the strongest gesture, or null
   objects: [],         // [{label, score, box:{x,y,w,h} in video px}]
+  faces: [],           // [{lm, points, f:{smile, blink, browsUp, mouthOpen, turn}}]
   fps: 0,
-  ready: { pose: false, gesture: false, objects: false },
+  ready: { pose: false, gesture: false, objects: false, face: false },
   mirror: true,
-  layers: { skeleton: true, objects: true, hands: true }
+  layers: { skeleton: true, objects: true, hands: true, face: true }
 };
 
-let tasks = { pose: null, gesture: null, objects: null };
+let tasks = { pose: null, gesture: null, objects: null, face: null };
 let video, canvas, ctx;
 let running = false, paused = false;
 let lastVideoTime = -1, frame = 0;
 let fpsCount = 0, fpsT0 = 0;
-let stride = { pose: 1, gesture: 2, objects: 3 };
+const STRIDE_FAST = { pose: 1, gesture: 2, face: 2, objects: 3 };
+const STRIDE_SLOW = { pose: 2, gesture: 3, face: 4, objects: 6 };
+let stride = STRIDE_FAST;
+export function isSlow() { return stride === STRIDE_SLOW; }
 let slowSince = 0, fastSince = 0;
 const tracks = [];   // per-person history for the jump check
 let labelFn = (k, v) => k;
@@ -57,42 +66,94 @@ async function createTask(Cls, fileset, modelPath, opts) {
   }
 }
 
-// Loads the three models. onStatus(key, 'loading'|'ready'|'fail', info)
-export async function loadVision(onStatus) {
-  ['pose', 'gesture', 'objects'].forEach(k => onStatus(k, 'loading'));
-  const t0 = performance.now();
-  let mp, fileset;
+// One shared MediaPipe runtime; models compile one at a time (three GPU graphs compiling in
+// parallel freeze weaker phones), so every model load goes through this queue.
+let MP = null, FILESET = null, runtimePromise = null, queue = Promise.resolve();
+function runtime() {
+  if (!runtimePromise) {
+    runtimePromise = (async () => {
+      MP = await import(`${MP_BASE}/vision_bundle.mjs`);
+      FILESET = await MP.FilesetResolver.forVisionTasks(`${MP_BASE}/wasm`);
+    })();
+  }
+  return runtimePromise;
+}
+function enqueue(job) {
+  const p = queue.then(job, job);
+  queue = p.catch(() => {});
+  return p;
+}
+async function loadOne(key, make, onStatus, t0) {
+  const s = performance.now();
   try {
-    mp = await import(`${MP_BASE}/vision_bundle.mjs`);
-    fileset = await mp.FilesetResolver.forVisionTasks(`${MP_BASE}/wasm`);
+    const { task, cpu } = await make();
+    tasks[key] = task;
+    state.ready[key] = true;
+    onStatus(key, 'ready', { seconds: (performance.now() - s) / 1000, total: (performance.now() - t0) / 1000, cpu });
   } catch (e) {
+    console.error(key + ' failed', e);
+    onStatus(key, 'fail', e);
+  }
+}
+
+// Body, hands and objects: no face analysis, so they start straight away in every mode.
+// onStatus(key, 'loading'|'ready'|'fail', info)
+export async function loadVision(onStatus) {
+  const keys = ['pose', 'gesture', 'objects'];
+  keys.forEach(k => onStatus(k, 'loading'));
+  const t0 = performance.now();
+  try { await runtime(); } catch (e) {
     console.error('MediaPipe runtime failed', e);
-    ['pose', 'gesture', 'objects'].forEach(k => onStatus(k, 'fail', e));
+    keys.forEach(k => onStatus(k, 'fail', e));
     return;
   }
-  // One at a time: three GPU graphs compiling in parallel freezes weaker phones.
-  const jobs = [
-    ['pose', () => createTask(mp.PoseLandmarker, fileset, MODEL_URLS.pose, {
-      runningMode: 'VIDEO', numPoses: 4, minPoseDetectionConfidence: 0.5,
-      minPosePresenceConfidence: 0.5, minTrackingConfidence: 0.5 })],
-    ['gesture', () => createTask(mp.GestureRecognizer, fileset, MODEL_URLS.gesture, {
-      runningMode: 'VIDEO', numHands: 2, minHandDetectionConfidence: 0.5,
-      minHandPresenceConfidence: 0.5, minTrackingConfidence: 0.5 })],
-    ['objects', () => createTask(mp.ObjectDetector, fileset, MODEL_URLS.objects, {
-      runningMode: 'VIDEO', scoreThreshold: 0.5, maxResults: 8 })]
-  ];
-  for (const [key, make] of jobs) {
-    const s = performance.now();
-    try {
-      const { task, cpu } = await make();
-      tasks[key] = task;
-      state.ready[key] = true;
-      onStatus(key, 'ready', { seconds: (performance.now() - s) / 1000, total: (performance.now() - t0) / 1000, cpu });
-    } catch (e) {
-      console.error(key + ' failed', e);
-      onStatus(key, 'fail', e);
-    }
-  }
+  await enqueue(() => loadOne('pose', () => createTask(MP.PoseLandmarker, FILESET, MODEL_URLS.pose, {
+    runningMode: 'VIDEO', numPoses: 4, minPoseDetectionConfidence: 0.5,
+    minPosePresenceConfidence: 0.5, minTrackingConfidence: 0.5 }), onStatus, t0));
+  await enqueue(() => loadOne('gesture', () => createTask(MP.GestureRecognizer, FILESET, MODEL_URLS.gesture, {
+    runningMode: 'VIDEO', numHands: 2, minHandDetectionConfidence: 0.5,
+    minHandPresenceConfidence: 0.5, minTrackingConfidence: 0.5 }), onStatus, t0));
+  await enqueue(() => loadOne('objects', () => createTask(MP.ObjectDetector, FILESET, MODEL_URLS.objects, {
+    runningMode: 'VIDEO', scoreThreshold: 0.5, maxResults: 8 }), onStatus, t0));
+}
+
+// Face mesh (FaceLandmarker). Loaded ONLY after the visitor agrees to face analysis, never in
+// class mode. setFaceActive(false) stops it at once when consent is withdrawn.
+let faceActive = false, faceLoading = null, faceHold = false;
+export function setFaceActive(on) {
+  faceActive = !!on && !CLASS;
+  if (!faceActive) state.faces = [];
+}
+// More than one face in view: no face reading at all (mesh included) until one face is left.
+export function setFaceHold(on) {
+  faceHold = !!on;
+  if (faceHold) state.faces = [];
+}
+export function loadFaceMesh(onStatus) {
+  if (CLASS) return Promise.resolve(false);
+  if (tasks.face) { onStatus('face', 'ready', { seconds: 0, again: true }); return Promise.resolve(true); }
+  if (faceLoading) return faceLoading;
+  onStatus('face', 'loading');
+  const t0 = performance.now();
+  faceLoading = (async () => {
+    try { await runtime(); } catch (e) { onStatus('face', 'fail', e); return false; }
+    await enqueue(() => loadOne('face', async () => {
+      const r = await createTask(MP.FaceLandmarker, FILESET, MODEL_URLS.face, {
+        runningMode: 'VIDEO', numFaces: 1, outputFaceBlendshapes: true,
+        minFaceDetectionConfidence: 0.5, minFacePresenceConfidence: 0.5, minTrackingConfidence: 0.5 });
+      const F = MP.FaceLandmarker;
+      FACE_SETS = {
+        mesh: F.FACE_LANDMARKS_TESSELATION || [],
+        lines: [F.FACE_LANDMARKS_LEFT_EYE, F.FACE_LANDMARKS_RIGHT_EYE, F.FACE_LANDMARKS_LEFT_EYEBROW,
+          F.FACE_LANDMARKS_RIGHT_EYEBROW, F.FACE_LANDMARKS_LIPS, F.FACE_LANDMARKS_FACE_OVAL,
+          F.FACE_LANDMARKS_LEFT_IRIS, F.FACE_LANDMARKS_RIGHT_IRIS].filter(Boolean).flat()
+      };
+      return r;
+    }, onStatus, t0));
+    faceLoading = null;
+    return !!tasks.face;
+  })();
+  return faceLoading;
 }
 
 export function attach(videoEl, canvasEl) {
@@ -125,6 +186,8 @@ function tick() {
     if (tasks.pose && frame % stride.pose === 0) readPose(tasks.pose.detectForVideo(video, now), W, H, now);
     else if (!tasks.pose) state.people = [];
     if (tasks.gesture && frame % stride.gesture === 0) readHands(tasks.gesture.recognizeForVideo(video, now + 0.01));
+    if (tasks.face && faceActive && !faceHold && state.layers.face && frame % stride.face === 0) readFaces(tasks.face.detectForVideo(video, now + 0.015), W, H);
+    if (!state.layers.face || !faceActive || faceHold) state.faces = [];
     if (tasks.objects && state.layers.objects && frame % stride.objects === 0) readObjects(tasks.objects.detectForVideo(video, now + 0.02));
     if (!state.layers.objects) state.objects = [];
   } catch (e) {
@@ -145,11 +208,11 @@ function adapt(now) {
   if (state.fps < 11) {
     fastSince = 0;
     if (!slowSince) slowSince = now;
-    if (now - slowSince > 2000) { stride = { pose: 2, gesture: 3, objects: 6 }; }
+    if (now - slowSince > 2000) { stride = STRIDE_SLOW; }
   } else if (state.fps > 20) {
     slowSince = 0;
     if (!fastSince) fastSince = now;
-    if (now - fastSince > 3000) { stride = { pose: 1, gesture: 2, objects: 3 }; }
+    if (now - fastSince > 3000) { stride = STRIDE_FAST; }
   }
 }
 
@@ -247,6 +310,35 @@ function readHands(res) {
   state.gesture = best ? best.gesture : null;
 }
 
+// Face features from blendshapes (0..1 scores) and from the landmark geometry.
+function readFaces(res, W, H) {
+  const lms = (res && res.faceLandmarks) || [];
+  const bss = (res && res.faceBlendshapes) || [];
+  state.faces = lms.map((lm, i) => {
+    const b = {};
+    ((bss[i] && bss[i].categories) || []).forEach(c => { b[c.categoryName] = c.score; });
+    const g = k => b[k] || 0;
+    const smile = (g('mouthSmileLeft') + g('mouthSmileRight')) / 2;
+    const blink = Math.max(g('eyeBlinkLeft'), g('eyeBlinkRight'));
+    const brows = Math.max(g('browInnerUp'), (g('browOuterUpLeft') + g('browOuterUpRight')) / 2);
+    const jaw = g('jawOpen');
+    // Head turn: where the nose tip sits between the two face edges, as the viewer sees it.
+    let turn = null;
+    if (lm[1] && lm[234] && lm[454]) {
+      const sx = x => (state.mirror ? 1 - x : x);
+      const a = sx(lm[234].x), c = sx(lm[454].x), n = sx(lm[1].x);
+      const left = Math.min(a, c), right = Math.max(a, c);
+      const r = (n - left) / ((right - left) || 1);
+      if (r < 0.33) turn = 'left'; else if (r > 0.67) turn = 'right';
+    }
+    return {
+      lm, points: lm.length,
+      f: { smile: smile > 0.5, blink: blink > 0.55, browsUp: brows > 0.5, mouthOpen: jaw > 0.35, turn },
+      raw: { smile, blink, brows, jaw }
+    };
+  });
+}
+
 function readObjects(res) {
   const det = (res && res.detections) || [];
   state.objects = det.map(d => {
@@ -277,6 +369,23 @@ function draw(W, H) {
       const tw = ctx.measureText(text).width + 12, th = Math.max(13, W / 40) + 10;
       ctx.fillStyle = '#0A0A0A'; ctx.fillRect(x, Math.max(0, o.box.y - th), tw, th);
       ctx.fillStyle = '#FFFFFF'; ctx.fillText(text, x + 6, Math.max(0, o.box.y - th) + th - 8);
+    });
+  }
+
+  if (state.layers.face && FACE_SETS && state.faces.length) {
+    const seg = (lm, list) => {
+      ctx.beginPath();
+      for (let i = 0; i < list.length; i++) {
+        const a = lm[list[i].start], b = lm[list[i].end];
+        if (!a || !b) continue;
+        ctx.moveTo(X(a.x * W), a.y * H); ctx.lineTo(X(b.x * W), b.y * H);
+      }
+      ctx.stroke();
+    };
+    state.faces.forEach(f => {
+      // The thin full mesh is skipped when the device is slow: contours alone stay readable.
+      if (stride !== STRIDE_SLOW) { ctx.strokeStyle = 'rgba(255,255,255,.38)'; ctx.lineWidth = Math.max(0.6, lw * 0.35); seg(f.lm, FACE_SETS.mesh); }
+      ctx.strokeStyle = red; ctx.lineWidth = Math.max(1.2, lw * 0.8); seg(f.lm, FACE_SETS.lines);
     });
   }
 

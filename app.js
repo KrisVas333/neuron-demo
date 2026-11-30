@@ -2,13 +2,25 @@
 // never leaves the device. Models and libraries load from public CDNs (see README).
 
 import { t, setLang, getLang, onLang, initialLang, ltPlural } from './js/i18n.js';
-import { playClip, speak, stopAll, unlockAudio, setMuted, isMuted, setVoiceLang } from './js/voice.js';
-import { state, loadVision, attach, start as startVision, pause as pauseVision, setLabeler, grabFrame } from './js/vision.js';
-import { loadAge, runGuess, COLOURS, STYLES } from './js/guess.js';
+import { playClip, speak, stopAll, unlockAudio, setMuted, isMuted, setVoiceLang, onNoVoice } from './js/voice.js';
+import { state, loadVision, loadFaceMesh, setFaceActive, attach, start as startVision, pause as pauseVision, setLabeler, grabFrame } from './js/vision.js';
+import { loadAge, runGuess, readOutfit, passportText, COLOURS, STYLES, startLiveFace, liveAge, liveExpr, liveGender, liveKid, liveMulti, liveSeen, clearLive, EXPR_EMOJI } from './js/guess.js';
+import { startTone, stopTone, toneSupported } from './js/tone.js';
 import { ARTISTS, loadArtModel, loadStyle, stylize, contentSize, squareCrop, modelLoaded } from './js/paint.js';
+import { MODE, CLASS, US, faceConsent, faceAllowed, setFaceConsent } from './js/mode.js';
+import { initPlaces, renderPlaces } from './js/places.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+
+// ---------- mode (events | class), see js/mode.js ----------
+document.documentElement.classList.add('mode-' + MODE);
+$$('.modes a').forEach(a => { if (a.dataset.mode === MODE) a.setAttribute('aria-current', 'page'); });
+if (US) $$('[data-i-us]').forEach(el => { el.dataset.i = el.dataset.iUs; });
+if (CLASS) {
+  $$('[data-i-class]').forEach(el => { el.dataset.i = el.dataset.iClass; });
+  $$('[data-ico-class]').forEach(el => { el.textContent = el.dataset.icoClass; });
+}
 
 // ---------- COCO object names (MediaPipe EfficientDet-Lite0 labels) ----------
 const OBJ_LT = {
@@ -37,6 +49,13 @@ setLabeler((kind, v) => {
   return String(v);
 });
 
+// ---------- top bar: always above sheets; its live height keeps sheets clear of it ----------
+const topBar = $('.top');
+function syncTopH() { if (topBar) document.documentElement.style.setProperty('--top-h', Math.ceil(topBar.getBoundingClientRect().height) + 'px'); }
+syncTopH();
+if (topBar && window.ResizeObserver) new ResizeObserver(syncTopH).observe(topBar);
+window.addEventListener('resize', syncTopH);
+
 // ---------- language + sound ----------
 function syncLangButtons() {
   $$('[data-lang]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.lang === getLang())));
@@ -46,7 +65,7 @@ function syncLangButtons() {
   m.setAttribute('aria-label', isMuted() ? t('top.unmute') : t('top.mute'));
   m.setAttribute('aria-pressed', String(isMuted()));
 }
-onLang(() => { syncLangButtons(); renderModels(); renderCredits(); renderArtists(); renderFacts(); if (lastGuess) renderGuess(lastGuess); if (lastPaintArtist) $('#afterCaption').textContent = artistLabel(lastPaintArtist); if (sayKey) say(sayKey.key, sayKey.vars, true); });
+onLang(() => { $$('.voice-note').forEach(n => { n.hidden = true; }); syncLangButtons(); syncFaceUi(); renderPlaces(); renderModels(); updateFace(); renderCredits(); renderArtists(); renderFacts(); if (lastGuess) renderGuess(lastGuess); if (lastPaintArtist) $('#afterCaption').textContent = artistLabel(lastPaintArtist); if (sayKey) say(sayKey.key, sayKey.vars, true); });
 $$('[data-lang]').forEach(b => b.addEventListener('click', () => { stopAll(); setLang(b.dataset.lang); }));
 $('#muteBtn').addEventListener('click', () => { setMuted(!isMuted()); syncLangButtons(); });
 
@@ -57,17 +76,28 @@ window.addEventListener('keydown', unlockOnce, true);
 
 // ---------- "Neuron says" bubble ----------
 let sayKey = null;
+function clearSayExtras() { $('#sayExtra').hidden = true; $$('.voice-note').forEach(n => { n.hidden = true; }); }
 function say(key, vars, silentRefresh) {
   sayKey = typeof key === 'string' ? { key, vars } : null;
   const text = typeof key === 'string' ? t(key, vars) : key.text;
   $('#sayText').textContent = text;
+  if (!silentRefresh) clearSayExtras();
+  if (sayKey && sayKey.key === 'fingers.say') showFingerCount();
   $('#say').hidden = false;
   return text;
 }
-function sayText(text) { sayKey = null; $('#sayText').textContent = text; $('#say').hidden = false; }
+function sayText(text) { sayKey = null; $('#sayText').textContent = text; clearSayExtras(); $('#say').hidden = false; }
+// Live finger count on its own line under the "show me your hands" caption.
+function showFingerCount() {
+  const x = $('#sayExtra');
+  x.textContent = t('fingers.count', { n: state.ready.gesture ? state.fingersTotal : '…' });
+  x.hidden = false;
+}
+// No LOCAL voice for this language on this device: the text stays on screen with a small note.
+onNoVoice(() => { $$('.voice-note').forEach(n => { n.textContent = t('voice.none'); n.hidden = false; }); });
 
 // ---------- model status ----------
-const models = { pose: { s: 'idle' }, gesture: { s: 'idle' }, objects: { s: 'idle' }, age: { s: 'idle' }, art: { s: 'idle' } };
+const models = { pose: { s: 'idle' }, gesture: { s: 'idle' }, face: { s: 'idle' }, objects: { s: 'idle' }, age: { s: 'idle' }, art: { s: 'idle' } };
 function setModel(key, s, info) {
   models[key] = { s, info };
   renderModels();
@@ -79,6 +109,8 @@ function renderModels() {
     if (m.s === 'loading') li.textContent = t('model.loading', { name });
     else if (m.s === 'ready') li.textContent = t('model.ready', { name, s: (m.info && m.info.seconds ? m.info.seconds.toFixed(1) : '0') }) + (m.info && m.info.cpu ? ' · ' + t('model.cpu') : '');
     else if (m.s === 'fail') li.textContent = t('model.fail', { name });
+    else if (m.s === 'off') li.textContent = t('model.off', { name });
+    else if (m.s === 'wait') li.textContent = t('model.wait', { name });
     else li.textContent = '';
   });
 }
@@ -125,9 +157,7 @@ $('#camBtn').addEventListener('click', async () => {
   // Start the model downloads in the same tap, in parallel with the camera prompt.
   if (!visionStarted) {
     visionStarted = true;
-    loadVision((k, s, info) => setModel(k, s, info)).then(() => {
-      setTimeout(() => loadAge((s, info) => setModel('age', s, info)), 300);
-    });
+    loadVision((k, s, info) => setModel(k, s, info));
   }
   try {
     await openCamera(facing);
@@ -144,7 +174,98 @@ $('#camBtn').addEventListener('click', async () => {
   updateSwitchButton();
   say('camOn.say');
   playClip('cam_on');
+  // eu + us: face models run only after "I agree"; class never analyses faces.
+  if (!CLASS) {
+    if (faceAllowed()) startFaceAnalysis();
+    else if (faceConsent() === null) openConsent();
+    else syncFaceUi();
+  }
 });
+
+// ---------- face-analysis consent (eu + us) ----------
+function syncFaceUi() {
+  if (CLASS) return;
+  const on = faceAllowed();
+  const b = $('#faceConsentBtn');
+  b.textContent = `🙂 ${t('consent.toggle')}: ${t(on ? 'consent.on' : 'consent.off')}`;
+  b.setAttribute('aria-pressed', String(on));
+  if (!on) {
+    ['face', 'age'].forEach(k => { if (models[k].s !== 'fail') models[k] = { s: faceConsent() === null ? 'wait' : 'off', info: models[k].info }; });
+    renderModels();
+  }
+}
+function startFaceAnalysis() {
+  if (!faceAllowed()) return;
+  lastFaceSeen = performance.now();
+  setFaceActive(true);
+  syncFaceUi();
+  loadFaceMesh((k, s, info) => setModel(k, s, info && info.again ? models[k].info || info : info));
+  loadAge((s, info) => setModel('age', s, info)).then(ok => {
+    if (!ok || !faceAllowed()) return;
+    if (models.age.s !== 'ready') setModel('age', 'ready', models.age.info || { seconds: 0 });
+    startLiveFace();
+  });
+}
+function stopFaceAnalysis() {
+  freshVisitor();
+  setFaceConsent('no');
+  setFaceActive(false);
+  clearLive();
+  $('#facePanel').hidden = true;
+  syncFaceUi();
+  updateFace();
+}
+function openConsent() {
+  if (CLASS) return;
+  openSheet('#consentSheet');
+  $('#consentYes').focus();
+}
+$('#consentYes').addEventListener('click', () => { freshVisitor(); setFaceConsent('yes'); closeSheet($('#consentSheet')); startFaceAnalysis(); });
+$('#consentNo').addEventListener('click', () => { freshVisitor(); setFaceConsent('no'); closeSheet($('#consentSheet')); setFaceActive(false); clearLive(); syncFaceUi(); updateFace(); });
+$('#faceConsentBtn').addEventListener('click', () => { if (faceAllowed()) stopFaceAnalysis(); else openConsent(); });
+
+// ---------- one visitor at a time (eu + us) ----------
+// Consent belongs to the person in front of the camera now. After 8 s with no face (or, for a
+// "no", with nobody in view) it ends: every face reading is cleared, the face models stop, and
+// the next person gets the consent sheet. Nothing about the consent is ever stored.
+const AWAY_MS = 8000;
+let lastFaceSeen = 0, lastPersonSeen = 0;
+// A new answer starts both "away" clocks from now.
+function freshVisitor() { lastFaceSeen = lastPersonSeen = performance.now(); }
+function faceInView() {
+  if (state.faces.length) return true;
+  if (models.age.s === 'ready') return liveSeen() > performance.now() - 1200;
+  if (state.ready.face && state.layers.face) return false;
+  return state.people.length > 0;   // face models unavailable: a visible person counts
+}
+function endVisitor() {
+  setFaceConsent(null);
+  setFaceActive(false);
+  clearLive();
+  $('#facePanel').hidden = true;
+  if (lastGuess && lastGuess.faceOn) {
+    lastGuess = null;
+    const gs = $('#guessSheet');
+    if (!gs.hidden) closeSheet(gs);
+  }
+  syncFaceUi();
+  updateFace();
+  window.__visitorEnds = (window.__visitorEnds || 0) + 1;
+}
+const anySheetOpen = () => $$('.sheet').some(sh => !sh.hidden);
+setInterval(() => {
+  if (CLASS || $('#live').hidden) return;
+  const now = performance.now();
+  if (state.people.length) lastPersonSeen = now;
+  const c = faceConsent();
+  const modelsBusy = c === 'yes' && (models.age.s === 'loading' || models.face.s === 'loading');
+  const inUse = guessing || painting || !$('#paintSheet').hidden;
+  if (inUse || modelsBusy || faceInView()) lastFaceSeen = now;
+  if (inUse || models.pose.s !== 'ready') lastPersonSeen = now;   // the pose model must see before "nobody" counts
+  if (c === 'yes' && now - lastFaceSeen > AWAY_MS) endVisitor();
+  else if (c === 'no' && now - lastPersonSeen > AWAY_MS) endVisitor();
+  else if (c === null && state.people.length && !anySheetOpen() && !guessing) { lastFaceSeen = now; openConsent(); }
+}, 250);
 
 async function updateSwitchButton() {
   try {
@@ -177,7 +298,143 @@ setInterval(() => {
   $('#chipGesture').textContent = state.gesture ? `${GESTURE_EMOJI[state.gesture] || '👋'} ${gestureName(state.gesture)}` : `👋 ${t('live.noGesture')}`;
   $('#chipFps').textContent = `${state.fps} fps`;
   $('#bigFingers').textContent = `✋ ${state.ready.gesture ? state.fingersTotal : '…'}`;
+  if (sayKey && sayKey.key === 'fingers.say' && !$('#sayExtra').hidden) showFingerCount();
+  updateFace();
 }, 200);
+
+// ---------- face: age, gender, expression, features ----------
+const sexWord = g => (g && g.sure ? t('sex.' + g.key) : t('sex.notSure'));
+// Lithuanian adjectives agree with gender: feminine only when the guess is confidently female.
+function exprWord(key) {
+  const g = liveGender();
+  return t((g && g.sure && g.key === 'female' ? 'exprF.' : 'expr.') + key);
+}
+function setChip(el, text) { el.hidden = !text; if (text) el.textContent = text; }
+function featureList(face) {
+  const f = face.f, out = [];
+  if (f.smile) out.push('feat.smile');
+  if (f.blink) out.push('feat.blink');
+  if (f.browsUp) out.push('feat.browsUp');
+  if (f.mouthOpen) out.push('feat.mouthOpen');
+  if (f.turn === 'left') out.push('feat.turnLeft');
+  if (f.turn === 'right') out.push('feat.turnRight');
+  return out;
+}
+function updateFace() {
+  if (CLASS || $('#live').hidden) return;
+  const age = liveAge(), ex = liveExpr(), g = liveGender(), kid = liveKid(), multi = liveMulti();
+  setChip($('#chipAge'), age !== null ? `🎂 ~${age}` : '');
+  setChip($('#chipSex'), multi ? t('face.multi') : kid ? t('kid.note') : g ? `🚻 ${sexWord(g)}${g.sure ? ' ' + Math.round(g.p * 100) + '%' : ''}` : '');
+  setChip($('#chipExpr'), ex ? `${EXPR_EMOJI[ex.key] || '🙂'} ${t('expr.chip', { w: exprWord(ex.key), p: Math.round(ex.p * 100) })}` : '');
+  const face = state.layers.face && state.faces[0];
+  const feats = face && !kid ? featureList(face) : [];
+  const box = $('#chipFeats');
+  const want = feats.map(k => t(k)).join('|');
+  if (box.dataset.k !== want) {
+    box.dataset.k = want;
+    box.innerHTML = '';
+    feats.forEach(k => { const c = document.createElement('span'); c.className = 'chip'; c.textContent = t(k); box.append(c); });
+  }
+  if (!$('#facePanel').hidden) renderFacePanel(age, ex, g);
+}
+function renderFacePanel(age, ex, g) {
+  const pts = $('#facePoints'), list = $('#featList');
+  if (models.face.s === 'fail') { pts.textContent = t('face.fail'); list.innerHTML = ''; return; }
+  if (!state.ready.face) { pts.textContent = t('face.loading'); list.innerHTML = ''; return; }
+  const face = state.faces[0];
+  if (liveMulti()) { pts.textContent = t('face.multi'); list.innerHTML = ''; return; }
+  if (!face) { pts.textContent = t('face.none'); list.innerHTML = ''; return; }
+  pts.textContent = t('face.points', { n: face.points, f: state.faces.length });
+  const f = face.f, r = face.raw;
+  const rows = [
+    [t('feat.smile'), f.smile, r.smile], [t('feat.blink'), f.blink, r.blink],
+    [t('feat.browsUp'), f.browsUp, r.brows], [t('feat.mouthOpen'), f.mouthOpen, r.jaw],
+    [f.turn === 'left' ? t('feat.turnLeft') : f.turn === 'right' ? t('feat.turnRight') : '↔ ' + t('feat.straight'), !!f.turn, null]
+  ];
+  if (ex) rows.push([`${EXPR_EMOJI[ex.key] || '🙂'} ${t('expr.chip', { w: exprWord(ex.key), p: Math.round(ex.p * 100) })}`, true, null]);
+  if (age !== null) rows.push([`🎂 ${t('face.age', { n: age })}`, true, null]);
+  if (g) rows.push([`🚻 ${sexWord(g)}${g.sure ? ' ' + Math.round(g.p * 100) + '%' : ''}`, true, null]);
+  if (liveKid()) {   // kid guard: only the age and the note
+    rows.length = 0;
+    if (age !== null) rows.push([`🎂 ${t('face.age', { n: age })}`, true, null]);
+    rows.push([t('kid.note'), true, null]);
+  }
+  list.innerHTML = '';
+  rows.forEach(([label, on, v]) => {
+    const li = document.createElement('li'); li.className = on ? 'on' : '';
+    const a = document.createElement('span'); a.textContent = label;
+    li.append(a);
+    if (v !== null && v !== undefined) {
+      const bar = document.createElement('i'); bar.style.setProperty('--v', Math.round(v * 100) + '%'); li.append(bar);
+    }
+    list.append(li);
+  });
+}
+$$('[data-panel-close]').forEach(b => b.addEventListener('click', () => { $('#' + b.dataset.panelClose).hidden = true; }));
+
+// ---------- voice tone (opt-in, mic opens only on tap) ----------
+const ENERGY = { quiet: 'tone.e.quiet', calm: 'tone.e.calm', energetic: 'tone.e.energetic', very: 'tone.e.very' };
+const toneHist = [];
+async function openTone() {
+  const panel = $('#tonePanel'), msg = $('#toneMsg');
+  panel.hidden = false;
+  panel.scrollIntoView({ block: 'nearest' });
+  if (!toneSupported()) { msg.textContent = t('tone.unsupported'); msg.hidden = false; return; }
+  msg.textContent = t('tone.starting'); msg.hidden = false;
+  if (CLASS) { say('noise.say'); speak(t('noise.say')); }
+  else { say('voiceTone.say'); playClip('voice_tone'); }
+  try {
+    await startTone(CLASS ? renderNoise : renderTone, { pitch: !CLASS });
+    msg.hidden = true;
+    $('#toneBtn').classList.add('listening');
+  } catch (e) {
+    msg.textContent = t('tone.error', { err: e && e.name ? e.name : String(e) });
+  }
+}
+function closeTone() {
+  stopTone();
+  $('#toneBtn').classList.remove('listening');
+  $('#tonePanel').hidden = true;
+}
+$('#toneStop').addEventListener('click', closeTone);
+let lastTone = null;
+// Class mode: one loudness bar for the room, green / amber / red. Nothing about a person.
+function renderNoise(v) {
+  lastTone = v;
+  const band = v.db < -45 ? 'green' : v.db < -30 ? 'amber' : 'red';
+  window.__lastTone = { db: Math.round(v.db), level: v.level, band, pitch: v.pitch };
+  const bar = $('#toneBar');
+  bar.style.width = Math.max(3, Math.round(v.level * 100)) + '%';
+  bar.dataset.band = band;
+  $('#noiseWord').textContent = `${t('noise.' + band)} · ${Math.round(v.db)} dB`;
+}
+function renderTone(v) {
+  lastTone = v;
+  window.__lastTone = { db: Math.round(v.db), level: v.level, pitch: v.pitch, energy: v.energy, speaking: v.speaking };
+  $('#toneBar').style.width = Math.round(v.level * 100) + '%';
+  $('#toneEnergy').textContent = t(ENERGY[v.energy]);
+  $('#tonePitch').textContent = v.pitchBand ? `${t('tone.p.' + v.pitchBand)} · ${Math.round(v.pitch)} Hz` : '?';
+  $('#toneVar').textContent = v.varBand ? t('tone.v.' + v.varBand) : '?';
+  $('#toneDb').textContent = `${Math.round(v.db)}`;
+  $('#toneSpeak').textContent = v.speaking ? t('tone.speaking') : t('tone.silent');
+  // sparkline of pitch over the last 3 s
+  const c = $('#toneSpark'), g = c.getContext('2d');
+  const W = c.width, H = c.height;
+  g.clearRect(0, 0, W, H);
+  g.strokeStyle = 'rgba(128,128,128,.35)'; g.lineWidth = 1;
+  [140, 220].forEach(hz => { const y = H - (Math.log2(hz / 70) / Math.log2(400 / 70)) * H; g.beginPath(); g.moveTo(0, y); g.lineTo(W, y); g.stroke(); });
+  const h = v.history, n = h.length;
+  g.strokeStyle = '#D90429'; g.lineWidth = 3; g.beginPath();
+  let pen = false;
+  h.forEach((p, i) => {
+    const x = n > 1 ? (i / (n - 1)) * W : 0;
+    if (!p) { pen = false; return; }
+    const y = H - (Math.log2(Math.max(70, Math.min(400, p)) / 70) / Math.log2(400 / 70)) * H;
+    if (pen) g.lineTo(x, y); else g.moveTo(x, y);
+    pen = true;
+  });
+  g.stroke();
+}
 
 // ---------- sheets ----------
 let lastFocus = null;
@@ -193,11 +450,11 @@ function closeSheet(s) {
   if (s.id === 'paintSheet') pauseVision(false);
   if (lastFocus && lastFocus.focus) lastFocus.focus();
 }
-$$('.sheet').forEach(s => {
+$$('.sheet:not(#consentSheet)').forEach(s => {
   s.addEventListener('click', e => { if (e.target === s) closeSheet(s); });
   $$('[data-close]', s).forEach(b => b.addEventListener('click', () => closeSheet(s)));
 });
-document.addEventListener('keydown', e => { if (e.key === 'Escape') $$('.sheet').forEach(s => { if (!s.hidden) closeSheet(s); }); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') $$('.sheet:not(#consentSheet)').forEach(s => { if (!s.hidden) closeSheet(s); }); });
 
 // ---------- describe ("Ką matai?") ----------
 function describe() {
@@ -217,9 +474,13 @@ function describe() {
   if (objs.length) parts.push(t('see.objects', { list: objs.join(', ') }));
   if (state.hands.length) parts.push(t('see.fingers', { n: state.fingersTotal }));
   if (state.gesture) parts.push(t('see.gesture', { g: gestureName(state.gesture) }));
+  const ex = liveExpr(), age = liveAge(), g = liveGender();
+  if (ex) parts.push(t('see.face', { w: exprWord(ex.key) }));
+  if (age !== null) parts.push(t('see.age', { n: age }));
+  if (g && g.sure) parts.push(t('see.gender', { g: sexWord(g) }));
   const facts = getFacts();
   if (facts.length) parts.push(t('see.fact', { f: facts[facts.length - 1] }));
-  return { text: parts.join(' '), nobody: n === 0 && !objs.length };
+  return { text: parts.join(' '), nobody: n === 0 && !objs.length && !ex };
 }
 
 // ---------- guess game ----------
@@ -229,7 +490,7 @@ async function doGuess() {
   guessing = true;
   $$('[data-act="guess"], #guessAgain').forEach(b => b.disabled = true);
   $('#guessSheet').hidden = true;
-  if (models.age.s === 'idle') loadAge((s, info) => setModel('age', s, info));
+  if (faceAllowed() && ['idle', 'off', 'wait'].includes(models.age.s)) startFaceAnalysis();
   playClip('guess_start');
   const cd = $('#countdown');
   cd.hidden = false;
@@ -247,10 +508,11 @@ async function doGuess() {
     guessing = false;
     $$('[data-act="guess"], #guessAgain').forEach(b => b.disabled = false);
   }
+  result.faceOn = faceAllowed();
   lastGuess = result;
   renderGuess(result);
   openSheet('#guessSheet');
-  if (!result.personFound) { if (models.pose.s !== 'fail') await playClip('nobody'); return; }
+  if (!result.personFound) { if (models.pose.s !== 'fail') { sayText(t('see.nobody')); await playClip('nobody'); } return; }
   await playClip('guess_done');
   if ($('#guessSheet').hidden) return;
   speak(guessSpeech(result));
@@ -260,8 +522,11 @@ const L = pair => pair[getLang()] || pair.lt;
 const colourName = k => (COLOURS[k] ? COLOURS[k][getLang()] : k);
 
 function guessSpeech(r) {
+  if (r.needTorso) return t('guess.needTorso');
+  if (CLASS || !r.faceOn) return t('guess.speakClass', { fav: colourName(r.fav), style: L(STYLES[r.style])[0], robot: L(r.robot)[0], animal: L(r.animal)[0] });
   const age = r.age ? t('guess.speakAge', r.age) : t('guess.speakNoAge');
-  return t('guess.speak', { age, fav: colourName(r.fav), style: L(STYLES[r.style])[0], robot: L(r.robot)[0], animal: L(r.animal)[0] });
+  const gender = r.gender && r.gender.sure ? t('guess.speakGender', { g: t('sex.' + r.gender.key) }) : '';
+  return t('guess.speak', { age, gender, fav: colourName(r.fav), style: L(STYLES[r.style])[0], robot: L(r.robot)[0], animal: L(r.animal)[0] });
 }
 
 function row(ico, key, valueNode) {
@@ -284,17 +549,58 @@ function withNote(main, note) {
 function renderGuess(r) {
   const body = $('#guessBody');
   body.innerHTML = '';
-  if (!r.personFound) {
-    const n = document.createElement('p'); n.className = 'g-note';
-    n.textContent = t(models.pose.s === 'fail' ? 'guess.noPose' : 'guess.nobody'); body.append(n);
-  }
+  $$('#guessSheet .voice-note').forEach(n => { n.hidden = true; });
+  const note = key => { const n = document.createElement('p'); n.className = 'g-note'; n.textContent = t(key); body.append(n); };
+  if (!r.personFound) note(models.pose.s === 'fail' ? 'guess.noPose' : 'guess.nobody');
+  else if (r.needTorso) note('guess.needTorso');
   const ul = document.createElement('ul'); ul.className = 'g-list';
-  let ageText;
-  if (r.age) ageText = t('guess.ageVal', r.age);
-  else if (r.ageModel === 'fail') ageText = t('guess.ageOff');
-  else ageText = t('guess.noFace');
-  ul.append(row('🎂', t('guess.age'), ageText));
-
+  if (CLASS || !r.faceOn) {   // class, or eu/us without face consent: no age, gender or expression
+    if (!CLASS) note('guess.faceOff');
+    outfitRows(r, ul);
+    if (!CLASS) horoRow(r, ul);
+    nowRows(r, ul, !CLASS);
+    body.append(ul); return;
+  }
+  if (r.multi) note('guess.multi');
+  else {
+    // Age is the hero: one big number on top.
+    const hero = document.createElement('div'); hero.className = 'age-hero';
+    if (r.age) {
+      const big = document.createElement('b'); big.textContent = `~${r.age.n}`;
+      const range = document.createElement('span'); range.className = 'age-range'; range.textContent = `🎂 ${t('guess.ageRange', r.age)}`;
+      const from = document.createElement('small'); from.textContent = t('guess.ageFrom');
+      hero.append(big, range, from);
+    } else {
+      const none = document.createElement('span'); none.className = 'age-range';
+      none.textContent = `🎂 ${r.ageModel === 'fail' ? t('guess.ageOff') : t('guess.noFace')}`;
+      hero.append(none);
+    }
+    body.append(hero);
+    // Kid guard: under 18, no gender and no expression rows.
+    if (r.kid) ul.append(row('🧒', t('kid.label'), t('kid.value')));
+    else {
+      let gText;
+      if (r.gender) gText = r.gender.sure ? t('guess.genderVal', { g: t('sex.' + r.gender.key), p: Math.round(r.gender.p * 100) }) : t('sex.notSure');
+      else gText = r.ageModel === 'fail' ? t('guess.ageOff') : t('guess.genderNone');
+      ul.append(row('🚻', t('guess.gender'), gText));
+      if (r.mood) {
+        const g = r.gender;
+        const w = t((g && g.sure && g.key === 'female' ? 'exprF.' : 'expr.') + r.mood.key);
+        ul.append(row('🎭', t('guess.mood'), withNote(`${EXPR_EMOJI[r.mood.key] || ''} ${t('guess.moodVal', { w, p: Math.round(r.mood.p * 100) })}`, t('notice.ai'))));
+      } else {
+        ul.append(row('🎭', t('guess.mood'), r.ageModel === 'fail' ? t('guess.ageOff') : t('guess.moodNone')));
+      }
+    }
+  }
+  outfitRows(r, ul);
+  horoRow(r, ul);
+  nowRows(r, ul, true);
+  body.append(ul);
+}
+// Colours, favourite colour, style, 🧳 city, robot and animal: from the CLOTHES only, so they
+// are left out entirely when no shoulders are visible.
+function outfitRows(r, ul) {
+  if (r.needTorso || !r.colours || !r.colours.length) return;
   const sw = document.createElement('div'); sw.className = 'swatches';
   r.colours.forEach(c => {
     const s = document.createElement('span'); s.className = 'sw';
@@ -302,22 +608,38 @@ function renderGuess(r) {
     s.append(i, `${colourName(c.key)} ${Math.round(c.share * 100)}%`);
     sw.append(s);
   });
-  ul.append(row('🎨', r.frameOnly ? t('guess.coloursFrame') : t('guess.colours'), sw));
-  ul.append(row('❤️', t('guess.fav'), withNote(colourName(r.fav), t(r.frameOnly ? 'guess.favNoteFrame' : 'guess.favNote'))));
+  ul.append(row('🎨', t('guess.colours'), sw));
+  ul.append(row('❤️', t('guess.fav'), withNote(colourName(r.fav), t('guess.favNote'))));
   const st = L(STYLES[r.style]);
   ul.append(row('👕', t('guess.style'), withNote(st[0], st[1])));
+  if (r.passport) { const pp = passportText(r.passport, r.passportFamily, getLang()); ul.append(row('🧳', t('passport.label'), withNote(pp[0], pp[1]))); }
   const rb = L(r.robot), an = L(r.animal);
   ul.append(row('🤖', t('guess.robot'), withNote(rb[0], rb[1])));
   ul.append(row('🐾', t('guess.animal'), withNote(an[0], an[1])));
+}
+function horoRow(r, ul) {
+  if (!r.sign) return;
   const horo = document.createElement('span');
   horo.textContent = `${r.sign.e} ${r.sign[getLang()]}`;
   const tag = document.createElement('span'); tag.className = 'tag'; tag.textContent = t('guess.horoNote');
   horo.append(tag);
   ul.append(row('🔮', t('guess.horo'), withNote(horo, r.fortune[getLang()])));
+}
+function nowRows(r, ul, objects) {
   const g = r.gesture ? `${GESTURE_EMOJI[r.gesture] || ''} ${gestureName(r.gesture)}` : t('live.noGesture');
   ul.append(row('👍', t('guess.now'), `${g} · ${t('guess.fingersN', { n: r.fingers })}`));
-  ul.append(row('📦', t('guess.hold'), r.objects.length ? r.objects.map(objName).join(', ') : t('guess.holdNone')));
-  body.append(ul);
+  if (objects) ul.append(row('📦', t('guess.hold'), r.objects.length ? r.objects.map(objName).join(', ') : t('guess.holdNone')));
+}
+// 🧳 style passport on its own: one look at the clothes, no countdown, no face models.
+function doPassport() {
+  if ($('#live').hidden || !state.ready.pose) { sayText(t('passport.noCam')); return; }
+  const o = readOutfit();
+  if (!o) { sayText(t('passport.noCam')); return; }
+  if (o.needTorso) { window.__lastPassport = { needTorso: true }; sayText(t('passport.needTorso')); return; }
+  const p = passportText(o.passport, o.passportFamily, getLang());
+  window.__lastPassport = { city: o.passport, family: o.passportFamily, colours: o.colours.map(c => c.key), style: o.style, warm: o.warm };
+  sayText(t('passport.say', { city: p[0], why: p[1] }));
+  speak(`${p[0]}, ${p[1].replace(' = ', ': ')}.`);
 }
 $('#guessAgain').addEventListener('click', () => doGuess());
 
@@ -436,13 +758,15 @@ function openPaint(artistId) {
 
 // ---------- learn ----------
 const FACT_KEY = 'neuron-demo-facts-v1';
-let memFacts = null;   // fallback when storage is blocked
+let memFacts = null;   // fallback when storage is blocked; the ONLY store in class mode
 function getFacts() {
+  if (CLASS) return memFacts || [];
   if (memFacts) return memFacts;
   try { const v = JSON.parse(localStorage.getItem(FACT_KEY) || '[]'); return Array.isArray(v) ? v.filter(x => typeof x === 'string') : []; }
   catch (e) { return []; }
 }
 function saveFacts(list) {
+  if (CLASS) { memFacts = list; return true; }   // class: memory only, gone on reload
   try { localStorage.setItem(FACT_KEY, JSON.stringify(list)); memFacts = null; return true; }
   catch (e) { memFacts = list; return false; }
 }
@@ -463,11 +787,12 @@ $('#learnForm').addEventListener('submit', e => {
   const ok = saveFacts(list);
   inp.value = '';
   renderFacts();
-  sayText(ok ? t('learn.saved', { f }) : t('learn.noStore'));
-  playClip('learn');
+  if (CLASS) { sayText(t('learn.savedClass')); return; }   // text only, no clip
+  sayText(ok ? t('learn.saved') : t('learn.noStore'));
+  if (ok) playClip('learn');
 });
 $('#forgetBtn').addEventListener('click', () => {
-  try { localStorage.removeItem(FACT_KEY); } catch (e) { /* ignore */ }
+  if (!CLASS) { try { localStorage.removeItem(FACT_KEY); } catch (e) { /* ignore */ } }
   memFacts = null;
   renderFacts();
   sayText(t('learn.forgot'));
@@ -478,8 +803,8 @@ const ACTIONS = {
   intro: () => { say('intro.say'); playClip('intro'); },
   see: async () => {
     const d = describe();
+    if (d.nobody) { sayText(t('see.nobody')); await playClip('nobody'); return; }
     sayText(d.text);
-    if (d.nobody) { await playClip('nobody'); return; }
     stopAll();
     speak(d.text);
   },
@@ -488,12 +813,25 @@ const ACTIONS = {
   fingers: () => {
     state.layers.hands = true;
     $('[data-layer="hands"]').setAttribute('aria-pressed', 'true');
-    say('fingers.say', { n: state.fingersTotal });
+    say('fingers.say');
     const b = $('#bigFingers'); b.classList.remove('pulse'); void b.offsetWidth; b.classList.add('pulse');
     playClip('hands');
   },
   learn: () => { renderFacts(); openSheet('#learnSheet'); setTimeout(() => $('#factInput').focus(), 50); },
   people: () => { $('#people').scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }); },
+  face: () => {
+    if (!faceAllowed()) { openConsent(); return; }
+    state.layers.face = true;
+    $('[data-layer="face"]').setAttribute('aria-pressed', 'true');
+    say('face.say');
+    $('#facePanel').hidden = false;
+    updateFace();
+    $('#facePanel').scrollIntoView({ block: 'nearest' });
+    playClip('face');
+  },
+  tone: () => { if (!$('#tonePanel').hidden && lastTone) { closeTone(); return; } openTone(); },
+  places: () => { openSheet('#placesSheet'); renderPlaces(); },
+  passport: () => doPassport(),
   mic: () => toggleMic()
 };
 $$('[data-act]').forEach(b => b.addEventListener('click', () => ACTIONS[b.dataset.act] && ACTIONS[b.dataset.act]()));
@@ -511,20 +849,24 @@ $$('[data-clip]').forEach(b => b.addEventListener('click', () => {
 
 // ---------- speech commands (optional; hidden where the API is missing) ----------
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-let rec = null, listening = false, micWarned = false;
-if (SR) $('#micBtn').hidden = false;
-try { micWarned = sessionStorage.getItem('neuron-mic-ok') === '1'; } catch (e) { /* ignore */ }
+let rec = null, listening = false, micArmed = 0, micTimer = null;
+if (SR && !CLASS) $('#micBtn').hidden = false;   // class mode: no cloud speech at all
+const MIC_ARM_MS = 10000;
 
+// Cloud speech (Chrome/Edge -> Google, Safari -> Apple): EVERY listen starts with that notice,
+// and only a second, deliberate tap ("OK, listen") within 10 s opens the microphone.
 function toggleMic() {
-  if (!SR) return;
-  if (!micWarned) {
-    // First tap only explains where the audio goes. The second tap starts listening.
-    micWarned = true;
-    try { sessionStorage.setItem('neuron-mic-ok', '1'); } catch (e) { /* ignore */ }
+  if (!SR || CLASS) return;
+  if (listening) { try { rec.stop(); } catch (e) { /* ignore */ } return; }
+  if (!micArmed || performance.now() - micArmed > MIC_ARM_MS) {
+    micArmed = performance.now();
     sayText(t('mic.note'));
+    $('#micLabel').textContent = t('btn.micGo');
+    clearTimeout(micTimer);
+    micTimer = setTimeout(() => { if (!listening) { micArmed = 0; $('#micLabel').textContent = t('btn.mic'); } }, MIC_ARM_MS);
     return;
   }
-  if (listening) { try { rec.stop(); } catch (e) { /* ignore */ } return; }
+  micArmed = 0; clearTimeout(micTimer);
   stopAll();
   rec = new SR();
   rec.lang = getLang() === 'lt' ? 'lt-LT' : 'en-US';
@@ -575,7 +917,9 @@ function renderCredits() {
 
 // ---------- boot ----------
 setLang(initialLang());
+initPlaces();
 syncLangButtons();
+syncFaceUi();
 renderModels();
 renderArtists();
 renderCredits();
@@ -583,4 +927,4 @@ renderFacts();
 if (!window.isSecureContext) showStartMsg(t('start.https'));
 
 // Test hook for local QA only (reads state, changes nothing).
-window.__neuron = { state, models, describe: () => describe().text, lastGuess: () => lastGuess };
+window.__neuron = { mode: MODE, consent: () => faceConsent(), state, models, describe: () => describe().text, lastGuess: () => lastGuess, face: () => ({ age: liveAge(), expr: liveExpr(), gender: liveGender(), kid: liveKid(), multi: liveMulti() }), facts: () => getFacts() };

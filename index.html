@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="lt">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Neuron tech demo</title>
+<meta name="robots" content="noindex">
+<meta name="description" content="Gyvas AI demo tavo telefone ar kompiuteryje: skeletai, žmonių skaičius, gestai, pirštai, „Atspėk mane“ ir paveikslai kaip Monė. Viskas vyksta įrenginyje. / Live on-device AI demo for phone, Mac and PC.">
+<meta property="og:title" content="Neuron tech demo">
+<meta property="og:description" content="Gyvas AI demo tavo telefone: skeletai, žmonių skaičius, gestai, pirštai, „Atspėk mane“ ir paveikslai kaip Monė. Viskas vyksta įrenginyje, niekas nesiunčiama. / Live AI demo on your own phone or laptop: skeletons, people count, gestures, fingers, a guess game and paintings like Monet. All on-device.">
+<meta property="og:type" content="website">
+<meta name="theme-color" content="#FFFFFF" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#080808" media="(prefers-color-scheme: dark)">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdn.jsdelivr.net https://krisvas333.github.io https://cloud.umami.is 'unsafe-eval' 'wasm-unsafe-eval'; connect-src 'self' https://cdn.jsdelivr.net https://storage.googleapis.com https://cloud.umami.is https://api-gateway.umami.dev blob: data:; img-src 'self' data: blob: https://upload.wikimedia.org; media-src 'self' blob: data:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; worker-src 'self' blob:; form-action 'none'; base-uri 'self'">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cg stroke='%23D90429' stroke-width='2'%3E%3Cline x1='16' y1='16' x2='5' y2='7'/%3E%3Cline x1='16' y1='16' x2='27' y2='9'/%3E%3Cline x1='16' y1='16' x2='9' y2='27'/%3E%3C/g%3E%3Ccircle cx='16' cy='16' r='7' fill='%23D90429'/%3E%3Ccircle cx='5' cy='7' r='3' fill='%23D90429'/%3E%3Ccircle cx='27' cy='9' r='3' fill='%23D90429'/%3E%3Ccircle cx='9' cy='27' r='3' fill='%23D90429'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&family=JetBrains+Mono:wght@500;700;800&display=swap">
+<link rel="stylesheet" href="style.css">
+<!-- rule 16: anonymous counts only (opens, button taps). Kids mode: no cookies, no recordings, no Clarity: people of any age may stand in front of the camera. Camera images never leave the device. -->
+<script src="https://krisvas333.github.io/neuron-ar/kv/kv-track.js" data-mode="kids" defer></script>
+</head>
+<body>
+<a class="skip" href="#main" data-i="skip">Pereiti prie turinio</a>
+
+<header class="top">
+  <div class="brand"><span class="dot" aria-hidden="true"></span><b>NEURON</b><span class="brand-sub" data-i="top.brand">TECH DEMO</span></div>
+  <div class="tools">
+    <button id="muteBtn" class="btn sm icon" type="button" aria-pressed="false" data-i-aria="top.mute">🔊</button>
+    <div class="lang" role="group" data-i-aria="top.lang">
+      <button type="button" class="btn sm" data-lang="lt" aria-pressed="true">LT</button>
+      <button type="button" class="btn sm" data-lang="en" aria-pressed="false">EN</button>
+    </div>
+  </div>
+</header>
+
+<main id="main">
+  <section id="start" class="wrap start">
+    <p class="kicker" data-i="start.kicker"></p>
+    <h1><span data-i="start.h1a"></span> <em data-i="start.h1b"></em></h1>
+    <p class="verdict" data-i="start.verdict"></p>
+    <button id="camBtn" class="btn red xl" type="button" data-i="start.cam">📷 Įjungti kamerą</button>
+    <p id="startMsg" class="msg" role="status" aria-live="polite" hidden></p>
+    <div class="privacy">
+      <p class="privacy-main" data-i="start.privacy"></p>
+      <p class="muted" data-i="start.privacyMore"></p>
+      <div class="row">
+        <button class="btn" type="button" data-clip="intro" data-i="start.listen"></button>
+        <button class="btn" type="button" data-clip="privacy" data-i="start.privBtn"></button>
+      </div>
+    </div>
+    <ul class="features" data-i-aria="aria.features">
+      <li data-i="start.f1"></li><li data-i="start.f2"></li><li data-i="start.f3"></li>
+      <li data-i="start.f4"></li><li data-i="start.f5"></li><li data-i="start.f6"></li>
+    </ul>
+  </section>
+
+  <section id="live" class="live" hidden>
+    <div class="stage-wrap">
+      <div class="stage" id="stage">
+        <video id="video" playsinline muted autoplay></video>
+        <canvas id="overlay" aria-hidden="true"></canvas>
+        <div class="chips" aria-live="off">
+          <span class="chip" id="chipPeople" title="">👥 0</span>
+          <span class="chip" id="chipFingers">✋ 0</span>
+          <span class="chip" id="chipGesture">👍 ?</span>
+          <span class="chip small" id="chipFps">0 fps</span>
+        </div>
+        <div class="bigfingers" id="bigFingers" aria-hidden="true">✋ 0</div>
+        <div class="countdown" id="countdown" hidden></div>
+      </div>
+    </div>
+
+    <div class="wrap">
+      <nav class="actions" data-i-aria="aria.actions">
+        <button type="button" class="act" data-act="intro"><span class="ico" aria-hidden="true">👋</span><span data-i="btn.intro"></span></button>
+        <button type="button" class="act" data-act="see"><span class="ico" aria-hidden="true">👁</span><span data-i="btn.see"></span></button>
+        <button type="button" class="act hot" data-act="guess"><span class="ico" aria-hidden="true">🎲</span><span data-i="btn.guess"></span></button>
+        <button type="button" class="act hot" data-act="paint"><span class="ico" aria-hidden="true">🎨</span><span data-i="btn.paint"></span></button>
+        <button type="button" class="act" data-act="fingers"><span class="ico" aria-hidden="true">✋</span><span data-i="btn.fingers"></span></button>
+        <button type="button" class="act" data-act="learn"><span class="ico" aria-hidden="true">🧠</span><span data-i="btn.learn"></span></button>
+        <button type="button" class="act" data-act="people"><span class="ico" aria-hidden="true">👥</span><span data-i="btn.people"></span></button>
+        <button type="button" class="act" data-act="mic" id="micBtn" hidden><span class="ico" aria-hidden="true">🎤</span><span id="micLabel" data-i="btn.mic"></span></button>
+      </nav>
+
+      <div class="say" id="say" role="status" aria-live="polite" hidden>
+        <span class="say-label" data-i="live.sayLabel"></span>
+        <p id="sayText"></p>
+      </div>
+
+      <div class="layers">
+        <button type="button" class="btn sm toggle" data-layer="skeleton" aria-pressed="true" data-i="live.skeleton"></button>
+        <button type="button" class="btn sm toggle" data-layer="objects" aria-pressed="true" data-i="live.objects"></button>
+        <button type="button" class="btn sm toggle" data-layer="hands" aria-pressed="true" data-i="live.hands"></button>
+        <button type="button" class="btn sm" id="switchCam" data-i-aria="live.switchAria"><span data-i="live.switch"></span></button>
+      </div>
+
+      <div class="models">
+        <span class="models-h" data-i="live.models"></span>
+        <ul id="modelList">
+          <li data-model="pose"></li><li data-model="gesture"></li><li data-model="objects"></li><li data-model="age"></li><li data-model="art"></li>
+        </ul>
+        <p class="muted small-note" data-i="live.firstLoad"></p>
+      </div>
+    </div>
+  </section>
+
+  <section id="people" class="wrap sec">
+    <h2 data-i="people.h"></h2>
+    <div class="cards">
+      <article class="card">
+        <h3>Kristijonas Vasiliauskas</h3>
+        <p data-i="people.kris.role"></p>
+        <button type="button" class="btn sm" data-clip="p_kris" data-say="people.say.kris" data-i="people.listen"></button>
+      </article>
+      <article class="card">
+        <h3>Džiugas Lukas Eidukas</h3>
+        <p data-i="people.dziugas.role"></p>
+        <button type="button" class="btn sm" data-clip="p_dziugas" data-say="people.say.dziugas" data-i="people.listen"></button>
+      </article>
+      <article class="card hot">
+        <h3>Aurimas Kamantauskas</h3>
+        <p data-i="people.aurimas.role"></p>
+        <button type="button" class="btn sm" data-clip="p_aurimas" data-say="people.say.aurimas" data-i="people.listen"></button>
+      </article>
+    </div>
+  </section>
+
+  <section id="events" class="wrap sec">
+    <h2 data-i="events.h"></h2>
+    <ul class="events">
+      <li data-i="events.1"></li><li data-i="events.2"></li><li data-i="events.3"></li>
+      <li data-i="events.4"></li><li data-i="events.5"></li><li data-i="events.6"></li>
+    </ul>
+    <button type="button" class="btn" data-clip="events" data-say="events.say" data-i="start.listen"></button>
+    <p class="full" data-i="events.full"></p>
+  </section>
+</main>
+
+<footer class="wrap foot">
+  <p class="disclaimer" data-i="foot.disclaimer"></p>
+  <p><span data-i="foot.feedback"></span> <a href="https://krisvas.lt" rel="noopener">krisvas.lt</a></p>
+  <p data-i="foot.privacy"></p>
+  <p data-i="foot.art"></p>
+  <ul class="credits" id="artCredits"></ul>
+  <p><span data-i="foot.libs"></span>
+    <a href="https://ai.google.dev/edge/mediapipe/solutions/vision" rel="noopener">MediaPipe Tasks Vision 0.10.35</a> (Apache-2.0) ·
+    <a href="https://github.com/vladmandic/face-api" rel="noopener">@vladmandic/face-api 1.7.15</a> (MIT) ·
+    <a href="https://github.com/magenta/magenta-js/tree/master/image" rel="noopener">@magenta/image 0.2.1</a> (Apache-2.0) ·
+    <a href="https://www.tensorflow.org/js" rel="noopener">TensorFlow.js</a> (Apache-2.0) ·
+    Inter, JetBrains Mono (OFL)</p>
+  <p class="made" data-i="foot.made"></p>
+</footer>
+
+<!-- Guess card -->
+<div class="sheet" id="guessSheet" role="dialog" aria-modal="true" aria-labelledby="guessTitle" hidden>
+  <div class="sheet-box">
+    <div class="sheet-head">
+      <h2 id="guessTitle" data-i="guess.title"></h2>
+      <button type="button" class="btn sm" data-close data-i="btn.close"></button>
+    </div>
+    <div id="guessBody"></div>
+    <p class="sheet-foot" data-i="guess.footer"></p>
+    <div class="row">
+      <button type="button" class="btn red" id="guessAgain" data-i="guess.again"></button>
+    </div>
+  </div>
+</div>
+
+<!-- Painting -->
+<div class="sheet" id="paintSheet" role="dialog" aria-modal="true" aria-labelledby="paintTitle" hidden>
+  <div class="sheet-box">
+    <div class="sheet-head">
+      <h2 id="paintTitle" data-i="paint.title"></h2>
+      <button type="button" class="btn sm" data-close data-i="btn.close"></button>
+    </div>
+    <p class="muted" data-i="paint.hint"></p>
+    <div class="artists" id="artists"></div>
+    <p id="paintStatus" class="msg" role="status" aria-live="polite" hidden></p>
+    <div class="ba" id="paintResult" hidden>
+      <figure><canvas id="beforeCanvas"></canvas><figcaption data-i="paint.before"></figcaption></figure>
+      <figure><canvas id="afterCanvas"></canvas><figcaption id="afterCaption"></figcaption></figure>
+    </div>
+    <div class="row" id="paintActions" hidden>
+      <a class="btn red" id="saveLink" href="#" download="neuron-paveikslas.png" data-i="paint.save"></a>
+      <button type="button" class="btn" id="paintAgain" data-i="paint.again"></button>
+    </div>
+  </div>
+</div>
+
+<!-- Learn -->
+<div class="sheet" id="learnSheet" role="dialog" aria-modal="true" aria-labelledby="learnTitle" hidden>
+  <div class="sheet-box">
+    <div class="sheet-head">
+      <h2 id="learnTitle" data-i="learn.title"></h2>
+      <button type="button" class="btn sm" data-close data-i="btn.close"></button>
+    </div>
+    <form id="learnForm" class="learn-form" autocomplete="off">
+      <label for="factInput" data-i="learn.label"></label>
+      <div class="learn-row">
+        <input id="factInput" type="text" maxlength="140" data-i-ph="learn.ph">
+        <button type="submit" class="btn red" data-i="learn.save"></button>
+      </div>
+    </form>
+    <h3 data-i="learn.known"></h3>
+    <ul id="factList" class="facts"></ul>
+    <p id="factEmpty" class="muted" data-i="learn.empty"></p>
+    <div class="row">
+      <button type="button" class="btn" id="forgetBtn" data-i="learn.forget"></button>
+    </div>
+    <p class="muted small-note" data-i="learn.note"></p>
+  </div>
+</div>
+
+<noscript><p class="wrap">Šiam demo reikia JavaScript. / This demo needs JavaScript.</p></noscript>
+<script type="module" src="app.js"></script>
+</body>
+</html>
